@@ -20,6 +20,7 @@ export default function Withdrawals() {
   const [movements, setMovements] = useState([]);
   const [partners, setPartners] = useState([]);
   const [payments, setPayments] = useState([]);
+  const [quotes, setQuotes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
@@ -29,14 +30,16 @@ export default function Withdrawals() {
 
   const load = useCallback(async () => {
     try {
-      const [movementsData, partnersData, paymentsData] = await Promise.all([
+      const [movementsData, partnersData, paymentsData, quotesData] = await Promise.all([
         base44.entities.Withdrawal.list("-date", 5000),
         base44.entities.Partner.list("full_name"),
         base44.entities.ChargePayment.list("-created_date", 5000),
+        base44.entities.Quote.list("-created_date", 2000),
       ]);
       setMovements(movementsData);
       setPartners(partnersData);
       setPayments(paymentsData);
+      setQuotes(quotesData);
       setError("");
     } catch {
       setError("No se pudieron cargar los datos. Inténtalo nuevamente.");
@@ -73,15 +76,24 @@ export default function Withdrawals() {
   }
 
   const term = search.trim().toLowerCase();
-  const { entries, balance } = buildLedger(movements, payments);
+  const { entries, balance } = buildLedger(movements, payments, quotes);
   const filtered = entries.filter(({ kind, date, data }) => {
-    const fields = kind === "income"
-      ? ["Mensualidad", data.client_name, data.client_company, data.service_title, data.invoice_number]
-      : [data.concept, data.reference, data.type, data.notes, ...(data.distributions || []).map((d) => d.partner_name)];
+    let fields;
+    if (kind === "income") {
+      fields = ["Mensualidad", data.client_name, data.client_company, data.service_title, data.invoice_number];
+    } else if (kind === "abono") {
+      fields = ["Abono", data.client_name, data.quote_number, data.nota, data.referencia, data.medio_pago];
+    } else {
+      fields = [data.concept, data.reference, data.type, data.notes, ...(data.distributions || []).map((d) => d.partner_name)];
+    }
     return (!term || fields.join(" ").toLowerCase().includes(term)) && (!filterMonth || date.startsWith(filterMonth));
   });
-  const periodIncomes = entries.filter((e) => e.kind === "income" && (!filterMonth || e.date.startsWith(filterMonth)));
-  const totalIncome = periodIncomes.reduce((sum, e) => sum + e.amount, 0);
+  const isIncome = (e) => e.kind === "income" || e.kind === "abono";
+  const periodIncomes = entries.filter((e) => isIncome(e) && (!filterMonth || e.date.startsWith(filterMonth)));
+  const sumOf = (list) => list.reduce((sum, e) => sum + e.amount, 0);
+  const totalIncome = sumOf(periodIncomes);
+  const incomeMonthly = sumOf(periodIncomes.filter((e) => e.kind === "income"));
+  const incomeAbonos = sumOf(periodIncomes.filter((e) => e.kind === "abono"));
 
   // Las tarjetas respetan el filtro de mes, no el de búsqueda
   const periodMovements = movements.filter((m) => !filterMonth || m.date?.startsWith(filterMonth));
@@ -139,10 +151,12 @@ export default function Withdrawals() {
             </div>
             <div className="bg-white rounded-2xl border border-emerald-100 p-5 shadow-sm">
               <p className="text-sm text-slate-500 font-medium mb-2 flex items-center gap-2">
-                <ArrowDownCircle className="w-4 h-4 text-emerald-600" /> Mensualidades sumadas {filterMonth ? "del mes" : ""}
+                <ArrowDownCircle className="w-4 h-4 text-emerald-600" /> Ingresos sumados {filterMonth ? "del mes" : ""}
               </p>
               <p className="text-3xl font-bold text-emerald-600">{formatCLP(totalIncome)}</p>
-              <p className="text-xs text-slate-400 mt-1">{periodIncomes.length} pagos desde el saldo inicial</p>
+              <p className="text-xs text-slate-400 mt-1">
+                Mensualidades {formatCLP(incomeMonthly)} · Abonos {formatCLP(incomeAbonos)}
+              </p>
             </div>
           </div>
         )}
@@ -205,6 +219,30 @@ export default function Withdrawals() {
                     </div>
                     <div className="text-right flex-shrink-0">
                       <p className="text-base font-bold text-emerald-600">+{formatCLP(amount)}</p>
+                      <BalanceAfter value={balanceAfter} />
+                    </div>
+                  </div>
+                );
+              }
+              if (kind === "abono") {
+                return (
+                  <div key={key} className="px-5 py-4 flex items-center justify-between gap-4">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="text-sm font-semibold text-slate-900">{m.client_name || "Cliente"}</p>
+                        <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-violet-100 text-violet-700">Abono</span>
+                        {m.anulado && <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-red-100 text-red-700">Anulado</span>}
+                      </div>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        {formatDate(date)}
+                        {m.quote_number && ` · ${m.quote_number}`}
+                        {m.medio_pago && ` · ${m.medio_pago}`}
+                        {m.referencia && ` · Ref. ${m.referencia}`}
+                      </p>
+                      {m.nota && <p className="text-xs text-slate-400 mt-1">{m.nota}</p>}
+                    </div>
+                    <div className="text-right flex-shrink-0">
+                      <p className={`text-base font-bold ${m.anulado ? "text-slate-400 line-through" : "text-emerald-600"}`}>+{formatCLP(amount)}</p>
                       <BalanceAfter value={balanceAfter} />
                     </div>
                   </div>

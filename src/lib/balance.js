@@ -15,9 +15,10 @@ const toTime = (value) => {
 const isAfterCut = (createdDate, date, opening) =>
   toTime(createdDate) > toTime(opening.setAt) && (!date || date.substring(0, 10) >= opening.date);
 
-// Une ingresos y retiros (más recientes primero), cada uno con el saldo que queda tras él.
+// Une ingresos (mensualidades y abonos de cotizaciones) y retiros (más recientes primero),
+// cada uno con el saldo que queda tras él.
 // balanceAfter es null en los movimientos que no afectan el saldo (anteriores al corte o anulados).
-export function buildLedger(withdrawals, payments, opening = OPENING_BALANCE) {
+export function buildLedger(withdrawals, payments, quotes = [], opening = OPENING_BALANCE) {
   const outgoing = withdrawals.map((w) => ({
     kind: "withdrawal",
     key: `w-${w.id}`,
@@ -40,12 +41,28 @@ export function buildLedger(withdrawals, payments, opening = OPENING_BALANCE) {
       data: p,
     }));
 
+  // Abonos registrados en las cotizaciones
+  const abonos = quotes.flatMap((q) =>
+    (q.abonos || []).map((a, i) => {
+      const created = a.registrado_at || a.fecha;
+      return {
+        kind: "abono",
+        key: `a-${q.id}-${a.id || i}`,
+        date: (a.fecha || a.registrado_at || "").substring(0, 10),
+        created,
+        amount: a.monto || 0,
+        counts: !a.anulado && isAfterCut(created, a.fecha, opening),
+        data: { ...a, client_name: q.client_name, quote_number: q.quote_number },
+      };
+    })
+  );
+
   let balance = opening.amount;
-  const entries = [...outgoing, ...incoming]
+  const entries = [...outgoing, ...incoming, ...abonos]
     .sort((a, b) => a.date.localeCompare(b.date) || (toTime(a.created) || 0) - (toTime(b.created) || 0))
     .map((e) => {
       if (!e.counts) return { ...e, balanceAfter: null };
-      balance += e.kind === "income" ? e.amount : -e.amount;
+      balance += e.kind === "withdrawal" ? -e.amount : e.amount;
       return { ...e, balanceAfter: balance };
     })
     .reverse();
